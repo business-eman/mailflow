@@ -1,0 +1,81 @@
+name: Build & Auto-Deploy MailFlow to AWS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect changed services
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "frontend=true" >> $GITHUB_OUTPUT
+            echo "backend=true" >> $GITHUB_OUTPUT
+          else
+            CHANGED=$(git diff --name-only HEAD~1 HEAD || echo "frontend/ backend/")
+            echo "$CHANGED" | grep -q "^frontend/" && echo "frontend=true" >> $GITHUB_OUTPUT || echo "frontend=false" >> $GITHUB_OUTPUT
+            echo "$CHANGED" | grep -q "^backend/" && echo "backend=true" >> $GITHUB_OUTPUT || echo "backend=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & Push Frontend Image (Only if frontend changed)
+        if: steps.changes.outputs.frontend == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: ghcr.io/business-eman/mailflow-frontend:latest
+
+      - name: Build & Push Backend Image (Only if backend changed)
+        if: steps.changes.outputs.backend == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: ghcr.io/business-eman/mailflow-backend:latest
+
+      - name: Hot-Swap Updated Containers on AWS Lightsail
+        if: steps.changes.outputs.frontend == 'true' || steps.changes.outputs.backend == 'true'
+        env:
+          AWS_HOST: ${{ secrets.AWS_HOST }}
+          AWS_SSH_KEY: ${{ secrets.AWS_SSH_KEY }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          UPDATE_FE: ${{ steps.changes.outputs.frontend }}
+          UPDATE_BE: ${{ steps.changes.outputs.backend }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$AWS_SSH_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh -o StrictHostKeyChecking=no ubuntu@$AWS_HOST "
+            set -e
+            echo '$GHCR_TOKEN' | sudo docker login ghcr.io -u '$GHCR_USER' --password-stdin
+            cd /opt/mailflow
+            if [ '$UPDATE_FE' = 'true' ]; then
+              sudo sed -i 's|ghcr.io/.*/mailflow-frontend:latest|ghcr.io/business-eman/mailflow-frontend:latest|g' docker-compose.yml
+            fi
+            if [ '$UPDATE_BE' = 'true' ]; then
+              sudo sed -i 's|ghcr.io/.*/mailflow-backend:latest|ghcr.io/business-eman/mailflow-backend:latest|g' docker-compose.yml
+            fi
+            sudo docker compose pull
+            sudo docker compose up -d --no-deps
+          "
