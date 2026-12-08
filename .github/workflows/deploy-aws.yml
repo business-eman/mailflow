@@ -14,6 +14,9 @@ permissions:
   contents: read
   packages: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
@@ -31,7 +34,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push Frontend image (root context)
+      - name: Build and push Frontend image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -44,7 +47,7 @@ jobs:
       - name: Build and push Backend image
         uses: docker/build-push-action@v6
         with:
-          context: ./backend
+          context: .
           file: ./backend/Dockerfile
           push: true
           tags: ghcr.io/business-eman/mailflow-backend:latest
@@ -57,8 +60,13 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}
         run: |
+          set -e
+          if [ -z "$AWS_SSH_KEY" ]; then
+            echo "ERROR: GitHub Secret AWS_SSH_KEY is empty. Add your lightsail-key.pem to Settings -> Secrets -> Actions."
+            exit 1
+          fi
           mkdir -p ~/.ssh
-          echo "$AWS_SSH_KEY" > ~/.ssh/lightsail.pem
+          printf "%s\n" "$AWS_SSH_KEY" > ~/.ssh/lightsail.pem
           chmod 600 ~/.ssh/lightsail.pem
 
           ssh -o StrictHostKeyChecking=no -i ~/.ssh/lightsail.pem ubuntu@13.49.6.203 << EOF
